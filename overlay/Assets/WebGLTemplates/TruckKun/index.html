@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{{ PRODUCT_NAME }}}</title>
+<style>
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+#game { display: block; width: 100%; height: 100%; outline: none; }
+#cursor { position: fixed; left: 0; top: 0; width: 32px; height: 32px; background: no-repeat; pointer-events: none; }
+#overlay { position: fixed; inset: 0; background: #14102b; color: #fff; pointer-events: none; transition: opacity .5s; }
+#overlay.done { opacity: 0; }
+#art { width: 100%; height: 100%; object-fit: cover; }
+#loading { position: absolute; inset: auto 0 0; padding: 10vh 5vw 5vh; background: linear-gradient(transparent, #14102be6 55%, #14102b);
+	font: 600 clamp(14px, 1.4vw, 24px) system-ui, sans-serif; font-variant-numeric: tabular-nums; text-shadow: 0 1px 4px #000; }
+#logo { display: block; width: clamp(200px, 30vw, 560px); margin-bottom: 2vh; }
+#progress { display: flex; flex-wrap: wrap; gap: .2em 1em; justify-content: space-between; align-items: baseline; }
+#details { font-weight: 500; color: #e8d5e8; }
+#bar { margin-top: .55em; height: 6px; background: #ffffff30; overflow: hidden; }
+#bar div { height: 100%; width: 0; background: #84ff00; transition: width .18s; }
+#bar.pending div { width: 25%; transition: none; animation: pending 1.5s ease-in-out infinite; }
+@keyframes pending { from { transform: translateX(-100%); } to { transform: translateX(400%); } }
+@media (prefers-reduced-motion: reduce) { #bar.pending div { animation: none; } #overlay { transition: none; } }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="game" tabindex="-1"></canvas>
+<div id="cursor" hidden></div>
+<div id="overlay">
+	<img id="art" src="loading/art.jpg" alt="" onerror="this.hidden = true">
+	<div id="loading">
+		<img id="logo" src="loading/logo.png" alt="" onerror="this.hidden = true">
+		<div id="progress"><span id="status" role="status">Loading {{{ PRODUCT_NAME }}}…</span><span id="details"></span></div>
+		<div id="bar" class="pending"><div></div></div>
+	</div>
+</div>
+<script src="Build/{{{ LOADER_FILENAME }}}"></script>
+<script>
+window.addEventListener('unhandledrejection', function (event) {
+	if (event.reason instanceof DOMException && ['AbortError', 'NotAllowedError', 'WrongDocumentError'].includes(event.reason.name)) {
+		event.preventDefault();
+		event.stopImmediatePropagation();
+	}
+});
+
+if (navigator.getGamepads && window.GamepadEvent) {
+	var toWindows = function (pad) {
+		if (!pad || pad.mapping !== 'standard') return pad;
+		var x = pad.axes, b = pad.buttons.map(function (button) { return button.value; });
+		return {
+			id: 'Xbox 360 Controller', index: pad.index, connected: pad.connected, timestamp: pad.timestamp, mapping: '',
+			axes: [x[0], x[1], 0, x[2], x[3], b[15] - b[14], b[12] - b[13], 0, b[6], b[7]],
+			buttons: [0, 1, 2, 3, 4, 5, 8, 9, 10, 11].map(function (i) { return pad.buttons[i]; })
+		};
+	};
+	var getGamepads = navigator.getGamepads.bind(navigator);
+	navigator.getGamepads = function () { return Array.from(getGamepads(), toWindows); };
+	var gamepad = Object.getOwnPropertyDescriptor(GamepadEvent.prototype, 'gamepad').get;
+	Object.defineProperty(GamepadEvent.prototype, 'gamepad', { get: function () { return toWindows(gamepad.call(this)); } });
+}
+
+var $ = function (id) { return document.getElementById(id); };
+
+var canvas = $('game'), cursor = $('cursor'), confine = true, held = false, x = 0, y = 0;
+
+function drawCursor() {
+	var image = canvas.style.cursor;
+	cursor.hidden = !held || image === 'none';
+	if (image.startsWith('url')) cursor.style.backgroundImage = image.slice(0, image.lastIndexOf(')') + 1);
+	cursor.style.transform = 'translate(' + x + 'px, ' + y + 'px)';
+}
+
+function holdMouse() {
+	try {
+		Promise.resolve(canvas.requestPointerLock({ unadjustedMovement: true })).catch(function (error) {
+			if (error.name === 'NotSupportedError') return canvas.requestPointerLock();
+		}).catch(function () { });
+	} catch (error) { }
+}
+
+function press(type) {
+	canvas.dispatchEvent(new KeyboardEvent(type, { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true }));
+}
+
+window.confineCursor = function (on) {
+	confine = on;
+	if (!on && held) { held = false; document.exitPointerLock(); }
+};
+
+document.addEventListener('pointerlockchange', function () {
+	var lost = held && !document.pointerLockElement;
+	held = document.pointerLockElement === canvas;
+	drawCursor();
+	if (!lost) return;
+	setTimeout(function () {
+		if (!document.hasFocus()) return;
+		press('keydown');
+		setTimeout(press, 100, 'keyup');
+	}, 50);
+});
+
+['mousemove', 'mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'wheel'].forEach(function (type) {
+	window.addEventListener(type, function (event) {
+		if (!event.isTrusted) return;
+		if (!held) {
+			if (type === 'mousedown' && confine && event.target === canvas && window.unityInstance) {
+				x = event.clientX;
+				y = event.clientY;
+				holdMouse();
+			}
+			return;
+		}
+		var box = canvas.getBoundingClientRect();
+		if (type === 'mousemove') {
+			x = Math.min(box.right - 1, Math.max(box.left, x + event.movementX));
+			y = Math.min(box.bottom - 1, Math.max(box.top, y + event.movementY));
+			drawCursor();
+		}
+		event.preventDefault();
+		event.stopImmediatePropagation();
+		canvas.dispatchEvent(new event.constructor(type, {
+			bubbles: true, cancelable: true, view: window, detail: event.detail, clientX: x, clientY: y, screenX: x, screenY: y,
+			movementX: event.movementX, movementY: event.movementY, button: event.button, buttons: event.buttons,
+			ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey, metaKey: event.metaKey,
+			deltaX: event.deltaX, deltaY: event.deltaY, deltaZ: event.deltaZ, deltaMode: event.deltaMode
+		}));
+	}, { capture: true, passive: false });
+});
+new MutationObserver(drawCursor).observe(canvas, { attributes: true, attributeFilter: ['style'] });
+
+var downloads = {};
+var startedAt = performance.now(), samples = [], failed = false;
+
+function status(text, details, percent) {
+	if ($('status').textContent !== text) $('status').textContent = text;
+	$('details').textContent = details;
+	$('bar').classList.toggle('pending', percent === null);
+	$('bar').firstElementChild.style.width = percent === null ? '' : percent + '%';
+}
+
+function updateLoading() {
+	var now = performance.now(), loaded = 0, total = 0, files = Object.keys(downloads);
+	files.forEach(function (name) { loaded += downloads[name].loaded || 0; total += downloads[name].total || 0; });
+	samples.push([now, loaded]);
+	while (samples.length > 1 && samples[1][0] < now - 3000) samples.shift();
+	var speed = (loaded - samples[0][1]) / Math.max(500, now - samples[0][0]) / 1000;
+	var elapsed = Math.floor((now - startedAt) / 1000);
+	var time = Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0') + ' elapsed';
+	if (files.length >= 5 && loaded >= total) { status('Starting the game', time, null); return; }
+	var details = [];
+	if (loaded) details.push((loaded / 1e6).toFixed(1) + ' of ' + (total / 1e6).toFixed(1) + ' MB');
+	if (speed > 0) details.push(speed.toFixed(1) + ' MB/s');
+	details.push(time);
+	status(loaded ? 'Downloading game files' : 'Loading {{{ PRODUCT_NAME }}}…', details.join('  ·  '), total ? 100 * loaded / total : null);
+}
+var timer = setInterval(updateLoading, 250);
+
+function fail(error) {
+	if (failed) return;
+	failed = true;
+	clearInterval(timer);
+	status('Could not start the game: ' + String(error && error.message || error).split('\n')[0], 'Reload the page to try again', 0);
+}
+
+async function storage() {
+	try { return location.protocol === 'file:' ? null : await caches.open(IS_LITE ? 'truck-kun-lite' : 'truck-kun'); } catch (error) { return null; }
+}
+
+async function download(name, url, size, response) {
+	var progress = downloads[name] = { loaded: 0, total: size };
+	response = response || await fetch(url);
+	if (!response.ok) throw new Error('the server answered ' + response.status + ' for ' + url);
+	var reader = response.body.getReader();
+	return new ReadableStream({
+		pull: async function (stream) {
+			var part = await reader.read();
+			if (part.done && progress.loaded < size) throw new Error('the download was cut off');
+			if (part.done) { stream.close(); return; }
+			progress.loaded += part.value.length;
+			stream.enqueue(part.value);
+		}
+	});
+}
+
+async function fetchGameFiles(url, size) {
+	var cache = await storage(), stored = cache && await cache.match(url);
+	var bytes = new Uint8Array(size), at = 0, reader = (await download('gameFiles', url, size, stored)).getReader();
+	for (var part; !(part = await reader.read()).done; at += part.value.length) bytes.set(part.value, at);
+	if (cache && !stored) started.then(function () { store(cache, url, bytes); });
+	return bytes;
+}
+
+async function compileGameCode(url, size) {
+	var wasm = (await download('gameCode', url, size)).pipeThrough(new DecompressionStream('gzip'));
+	return WebAssembly.compileStreaming(new Response(wasm, { headers: { 'Content-Type': 'application/wasm' } }));
+}
+
+async function store(cache, url, bytes) {
+	try {
+		(await cache.keys()).forEach(function (old) { cache.delete(old); });
+		var at = 0;
+		await cache.put(url, new Response(new ReadableStream({
+			pull: function (stream) {
+				if (at < bytes.length) stream.enqueue(bytes.slice(at, at += 1 << 20));
+				else stream.close();
+			}
+		})));
+	} catch (error) { console.warn('could not cache the game files:', error); }
+}
+
+var gameFiles = fetchGameFiles(GAME_FILES), gameCode = compileGameCode(GAME_CODE);
+gameFiles.catch(fail);
+gameCode.catch(fail);
+var started = createUnityInstance($('game'), {
+	dataUrl: 'Build/{{{ DATA_FILENAME }}}',
+	frameworkUrl: 'Build/{{{ FRAMEWORK_FILENAME }}}',
+	codeUrl: 'data:,',
+	streamingAssetsUrl: 'StreamingAssets',
+	companyName: {{{ JSON.stringify(COMPANY_NAME) }}},
+	productName: {{{ JSON.stringify(PRODUCT_NAME) }}},
+	productVersion: {{{ JSON.stringify(PRODUCT_VERSION) }}},
+	downloadProgress: downloads,
+	gameFiles: gameFiles,
+	lite: IS_LITE,
+	instantiateWasm: function (imports, done) {
+		gameCode.then(function (code) { return WebAssembly.instantiate(code, imports); }).then(done).catch(fail);
+		return {};
+	}
+});
+started.then(function (instance) {
+	window.unityInstance = instance;
+	clearInterval(timer);
+	$('overlay').classList.add('done');
+	setTimeout(function () { $('overlay').hidden = true; }, 600);
+	$('game').focus();
+}).catch(fail);
+</script>
+</body>
+</html>
